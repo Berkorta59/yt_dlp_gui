@@ -271,8 +271,14 @@ class MainWindow(QMainWindow):
         self.btn_open_location.clicked.connect(self._open_history_file_location)
         self.btn_redownload = QPushButton("Re-download Selected")
         self.btn_redownload.clicked.connect(self._redownload_history_item)
+        self.btn_delete_history = QPushButton("Delete Selected")
+        self.btn_delete_history.clicked.connect(self._delete_selected_history_item)
+        self.btn_clear_history = QPushButton("Clear All History")
+        self.btn_clear_history.clicked.connect(self._clear_all_history)
         history_buttons.addWidget(self.btn_open_location)
         history_buttons.addWidget(self.btn_redownload)
+        history_buttons.addWidget(self.btn_delete_history)
+        history_buttons.addWidget(self.btn_clear_history)
 
         history_layout.addWidget(self.history_table)
         history_layout.addLayout(history_buttons)
@@ -728,6 +734,48 @@ class MainWindow(QMainWindow):
 
         self.url_input.setPlainText(item.url)
         self._add_urls_to_queue()
+
+    def _delete_selected_history_item(self) -> None:
+        row = self.history_table.currentRow()
+        if row < 0 or row >= len(self._history_items):
+            QMessageBox.information(self, "No Selection", "Select a history item to delete.")
+            return
+
+        selected = self._history_items[row]
+        confirm = QMessageBox.question(
+            self,
+            "Delete History Item",
+            f"Delete selected history entry?\n\nTitle: {selected.title}\nURL: {selected.url}",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if confirm != QMessageBox.Yes:
+            return
+
+        del self._history_items[row]
+        self._history_store.save(self._history_items)
+        self._populate_history()
+        self._append_log("Deleted selected history item")
+
+    def _clear_all_history(self) -> None:
+        if not self._history_items:
+            QMessageBox.information(self, "History Empty", "There are no history entries to clear.")
+            return
+
+        confirm = QMessageBox.question(
+            self,
+            "Clear All History",
+            "Delete all history entries? This cannot be undone.",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if confirm != QMessageBox.Yes:
+            return
+
+        self._history_items = []
+        self._history_store.save(self._history_items)
+        self._populate_history()
+        self._append_log("Cleared all history items")
 
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
         if event.mimeData().hasText():
