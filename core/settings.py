@@ -18,6 +18,7 @@ class AppSettings:
             "embed_thumbnail": False,
             "audio_format": "mp3",
             "video_quality": "best",
+            "language": "",
         }
 
     @property

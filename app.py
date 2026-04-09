@@ -11,12 +11,17 @@ if __package__ in (None, ""):
 
 from PySide6.QtWidgets import QApplication
 
+from yt_dlp_gui.i18n.translator import Translator
 from yt_dlp_gui.ui.main_window import MainWindow
 
 
 def main() -> int:
     app = QApplication(sys.argv)
     app.setApplicationName("yt-dlp GUI")
+
+    # Ensure the singleton translator is created (auto-detects system locale)
+    Translator.instance()
+
     window = MainWindow()
     window.show()
     return app.exec()

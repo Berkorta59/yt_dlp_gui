@@ -14,6 +14,8 @@ from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
     QComboBox,
+    QDialog,
+    QDialogButtonBox,
     QFileDialog,
     QFormLayout,
     QGroupBox,
@@ -43,6 +45,7 @@ from yt_dlp_gui.core.models import DownloadProgress, DownloadTask, HistoryItem
 from yt_dlp_gui.core.settings import AppSettings
 from yt_dlp_gui.downloader.download_worker import DownloadWorker
 from yt_dlp_gui.downloader.yt_dlp_client import YtDlpClient, extract_formats
+from yt_dlp_gui.i18n.translator import Translator
 from yt_dlp_gui.utils.formatting import human_bytes, human_duration, human_eta, human_speed
 from yt_dlp_gui.utils.history_store import HistoryStore
 
@@ -52,7 +55,6 @@ class MainWindow(QMainWindow):
 
     def __init__(self) -> None:
         super().__init__()
-        self.setWindowTitle("yt-dlp GUI")
         self.resize(1350, 860)
         self.setAcceptDrops(True)
 
@@ -61,6 +63,13 @@ class MainWindow(QMainWindow):
         self._history_store = HistoryStore(self._settings_store.config_dir)
         self._history_items = self._history_store.load()
         self._client = YtDlpClient()
+
+        # i18n: initialize translator with saved language (or auto-detect)
+        self._tr = Translator.instance()
+        saved_lang = self._settings.get("language", "")
+        if saved_lang and saved_lang in Translator.available_languages():
+            self._tr.set_language(saved_lang)
+        self._tr.language_changed.connect(self._on_language_changed)
 
         self._queue_counter = 0
         self._queue_map: dict[int, dict[str, Any]] = {}
@@ -74,6 +83,7 @@ class MainWindow(QMainWindow):
         self._load_initial_values()
         self._populate_history()
         self._update_toolbar_health()
+        self._apply_layout_direction()
 
         self.metadata_ready.connect(self._on_metadata_ready)
 
@@ -94,33 +104,36 @@ class MainWindow(QMainWindow):
 
         self.setCentralWidget(container)
         self.setStatusBar(QStatusBar())
-        self.statusBar().showMessage("Ready")
+        self._retranslate_ui()
 
     def _build_toolbar(self) -> None:
         toolbar = QToolBar("Main")
         toolbar.setMovable(False)
         self.addToolBar(toolbar)
 
-        self.action_dark = QAction("Dark Mode", self)
+        self.action_dark = QAction(self)
         self.action_dark.setCheckable(True)
         self.action_dark.toggled.connect(self._toggle_theme)
         toolbar.addAction(self.action_dark)
+
+        self.action_settings = QAction(self)
+        self.action_settings.triggered.connect(self._open_settings_dialog)
+        toolbar.addAction(self.action_settings)
 
     def _build_left_panel(self) -> QWidget:
         panel = QWidget()
         layout = QVBoxLayout(panel)
 
-        queue_box = QGroupBox("Queue")
-        queue_layout = QVBoxLayout(queue_box)
+        self.queue_box = QGroupBox()
+        queue_layout = QVBoxLayout(self.queue_box)
 
         self.url_input = QPlainTextEdit()
-        self.url_input.setPlaceholderText("Paste one or multiple video URLs (one per line)")
         self.url_input.setMaximumHeight(90)
 
         controls_row = QHBoxLayout()
-        self.btn_add_queue = QPushButton("Add to Queue")
+        self.btn_add_queue = QPushButton()
         self.btn_add_queue.clicked.connect(self._add_urls_to_queue)
-        self.btn_remove_queue = QPushButton("Remove Selected")
+        self.btn_remove_queue = QPushButton()
         self.btn_remove_queue.clicked.connect(self._remove_selected_queue_item)
         controls_row.addWidget(self.btn_add_queue)
         controls_row.addWidget(self.btn_remove_queue)
@@ -133,12 +146,12 @@ class MainWindow(QMainWindow):
         queue_layout.addLayout(controls_row)
         queue_layout.addWidget(self.queue_list)
 
-        format_box = QGroupBox("Format Selection")
-        format_layout = QVBoxLayout(format_box)
+        self.format_box = QGroupBox()
+        format_layout = QVBoxLayout(self.format_box)
 
-        self.radio_best = QRadioButton("Best quality")
-        self.radio_audio = QRadioButton("Audio only")
-        self.radio_custom = QRadioButton("Custom format")
+        self.radio_best = QRadioButton()
+        self.radio_audio = QRadioButton()
+        self.radio_custom = QRadioButton()
         self.radio_best.setChecked(True)
 
         group = QButtonGroup(self)
@@ -150,7 +163,7 @@ class MainWindow(QMainWindow):
         self.audio_format.addItems(["mp3", "m4a", "opus", "wav"])
 
         self.video_quality = QComboBox()
-        self.video_quality.addItem("Best available", "best")
+        self.video_quality.addItem("", "best")
         self.video_quality.addItem("2160p (4K)", "2160")
         self.video_quality.addItem("1440p", "1440")
         self.video_quality.addItem("1080p", "1080")
@@ -159,51 +172,54 @@ class MainWindow(QMainWindow):
         self.video_quality.addItem("360p", "360")
 
         self.video_format = QComboBox()
-        self.video_format.addItem("Auto (source default)", "auto")
+        self.video_format.addItem("", "auto")
         self.video_format.addItem("MP4", "mp4")
         self.video_format.addItem("WEBM", "webm")
         self.video_format.addItem("MKV", "mkv")
 
         self.formats_table = QTableWidget(0, 6)
-        self.formats_table.setHorizontalHeaderLabels(["ID", "Resolution", "Ext", "VCodec", "ACodec", "Size"])
         self.formats_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.formats_table.setSelectionBehavior(QTableWidget.SelectRows)
         self.formats_table.setSelectionMode(QTableWidget.SingleSelection)
 
+        self.lbl_video_quality = QLabel()
+        self.lbl_video_format = QLabel()
+        self.lbl_audio_format = QLabel()
+
         format_layout.addWidget(self.radio_best)
-        format_layout.addWidget(QLabel("Video quality:"))
+        format_layout.addWidget(self.lbl_video_quality)
         format_layout.addWidget(self.video_quality)
-        format_layout.addWidget(QLabel("Video format:"))
+        format_layout.addWidget(self.lbl_video_format)
         format_layout.addWidget(self.video_format)
         format_layout.addWidget(self.radio_audio)
-        format_layout.addWidget(QLabel("Audio format:"))
+        format_layout.addWidget(self.lbl_audio_format)
         format_layout.addWidget(self.audio_format)
         format_layout.addWidget(self.radio_custom)
         format_layout.addWidget(self.formats_table)
 
-        download_box = QGroupBox("Download Controls")
-        download_layout = QVBoxLayout(download_box)
+        self.download_box = QGroupBox()
+        download_layout = QVBoxLayout(self.download_box)
 
         row1 = QHBoxLayout()
-        self.btn_start = QPushButton("Start")
+        self.btn_start = QPushButton()
         self.btn_start.clicked.connect(self._start_download)
-        self.btn_pause = QPushButton("Pause")
+        self.btn_pause = QPushButton()
         self.btn_pause.clicked.connect(self._pause_or_resume_download)
-        self.btn_cancel = QPushButton("Cancel")
+        self.btn_cancel = QPushButton()
         self.btn_cancel.clicked.connect(self._cancel_download)
         row1.addWidget(self.btn_start)
         row1.addWidget(self.btn_pause)
         row1.addWidget(self.btn_cancel)
 
-        self.lbl_state = QLabel("State: Idle")
+        self.lbl_state = QLabel()
         self.lbl_state.setWordWrap(True)
 
         download_layout.addLayout(row1)
         download_layout.addWidget(self.lbl_state)
 
-        layout.addWidget(queue_box)
-        layout.addWidget(format_box)
-        layout.addWidget(download_box)
+        layout.addWidget(self.queue_box)
+        layout.addWidget(self.format_box)
+        layout.addWidget(self.download_box)
 
         return panel
 
@@ -211,10 +227,10 @@ class MainWindow(QMainWindow):
         panel = QWidget()
         layout = QVBoxLayout(panel)
 
-        metadata_box = QGroupBox("Video Metadata")
-        metadata_layout = QVBoxLayout(metadata_box)
+        self.metadata_box = QGroupBox()
+        metadata_layout = QVBoxLayout(self.metadata_box)
 
-        self.btn_fetch_meta = QPushButton("Load Metadata for Selected URL")
+        self.btn_fetch_meta = QPushButton()
         self.btn_fetch_meta.clicked.connect(self._load_metadata_for_selected)
 
         meta_form = QFormLayout()
@@ -222,58 +238,65 @@ class MainWindow(QMainWindow):
         self.lbl_duration = QLabel("-")
         self.lbl_uploader = QLabel("-")
         self.lbl_thumb = QLabel("-")
-        self.thumb_preview = QLabel("No thumbnail")
+        self.thumb_preview = QLabel()
         self.thumb_preview.setFixedHeight(170)
         self.thumb_preview.setAlignment(Qt.AlignCenter)
 
-        meta_form.addRow("Title:", self.lbl_title)
-        meta_form.addRow("Duration:", self.lbl_duration)
-        meta_form.addRow("Uploader:", self.lbl_uploader)
-        meta_form.addRow("Thumbnail URL:", self.lbl_thumb)
+        self.meta_row_title = QLabel()
+        self.meta_row_duration = QLabel()
+        self.meta_row_uploader = QLabel()
+        self.meta_row_thumb_url = QLabel()
+
+        meta_form.addRow(self.meta_row_title, self.lbl_title)
+        meta_form.addRow(self.meta_row_duration, self.lbl_duration)
+        meta_form.addRow(self.meta_row_uploader, self.lbl_uploader)
+        meta_form.addRow(self.meta_row_thumb_url, self.lbl_thumb)
 
         metadata_layout.addWidget(self.btn_fetch_meta)
         metadata_layout.addLayout(meta_form)
         metadata_layout.addWidget(self.thumb_preview)
 
-        output_box = QGroupBox("Output Settings")
-        output_layout = QFormLayout(output_box)
+        self.output_box = QGroupBox()
+        output_layout = QFormLayout(self.output_box)
 
         dir_row = QWidget()
         dir_layout = QHBoxLayout(dir_row)
         dir_layout.setContentsMargins(0, 0, 0, 0)
         self.edit_output_dir = QLineEdit()
-        self.btn_browse_dir = QPushButton("Browse")
+        self.btn_browse_dir = QPushButton()
         self.btn_browse_dir.clicked.connect(self._choose_output_dir)
         dir_layout.addWidget(self.edit_output_dir)
         dir_layout.addWidget(self.btn_browse_dir)
 
         self.edit_template = QLineEdit()
-        self.chk_subtitles = QCheckBox("Download subtitles")
-        self.chk_embed_thumb = QCheckBox("Embed thumbnail")
+        self.chk_subtitles = QCheckBox()
+        self.chk_embed_thumb = QCheckBox()
 
-        output_layout.addRow("Download directory:", dir_row)
-        output_layout.addRow("File naming template:", self.edit_template)
+        self.out_row_dir = QLabel()
+        self.out_row_template = QLabel()
+
+        output_layout.addRow(self.out_row_dir, dir_row)
+        output_layout.addRow(self.out_row_template, self.edit_template)
         output_layout.addRow(self.chk_subtitles)
         output_layout.addRow(self.chk_embed_thumb)
 
-        tabs = QTabWidget()
+        self.tabs = QTabWidget()
         history_tab = QWidget()
         history_layout = QVBoxLayout(history_tab)
 
         self.history_table = QTableWidget(0, 5)
-        self.history_table.setHorizontalHeaderLabels(["Date", "Title", "Status", "Path", "URL"])
         self.history_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.history_table.setSelectionBehavior(QTableWidget.SelectRows)
         self.history_table.setSelectionMode(QTableWidget.SingleSelection)
 
         history_buttons = QHBoxLayout()
-        self.btn_open_location = QPushButton("Open File Location")
+        self.btn_open_location = QPushButton()
         self.btn_open_location.clicked.connect(self._open_history_file_location)
-        self.btn_redownload = QPushButton("Re-download Selected")
+        self.btn_redownload = QPushButton()
         self.btn_redownload.clicked.connect(self._redownload_history_item)
-        self.btn_delete_history = QPushButton("Delete Selected")
+        self.btn_delete_history = QPushButton()
         self.btn_delete_history.clicked.connect(self._delete_selected_history_item)
-        self.btn_clear_history = QPushButton("Clear All History")
+        self.btn_clear_history = QPushButton()
         self.btn_clear_history.clicked.connect(self._clear_all_history)
         history_buttons.addWidget(self.btn_open_location)
         history_buttons.addWidget(self.btn_redownload)
@@ -289,15 +312,115 @@ class MainWindow(QMainWindow):
         self.log_output.setReadOnly(True)
         logs_layout.addWidget(self.log_output)
 
-        tabs.addTab(history_tab, "History")
-        tabs.addTab(logs_tab, "Logs")
+        self._history_tab_widget = history_tab
+        self._logs_tab_widget = logs_tab
 
-        layout.addWidget(metadata_box)
-        layout.addWidget(output_box)
-        layout.addWidget(tabs)
+        self.tabs.addTab(history_tab, "")
+        self.tabs.addTab(logs_tab, "")
+
+        layout.addWidget(self.metadata_box)
+        layout.addWidget(self.output_box)
+        layout.addWidget(self.tabs)
 
         return panel
 
+    # ------------------------------------------------------------------
+    # i18n helpers
+    # ------------------------------------------------------------------
+    def _retranslate_ui(self) -> None:
+        """Apply translated strings to every labelled widget."""
+        t = self._tr.t
+        self.setWindowTitle(t("app_title"))
+        self.statusBar().showMessage(t("ready"))
+
+        self.action_dark.setText(t("dark_mode"))
+        self.action_settings.setText(t("settings"))
+
+        # Left panel
+        self.queue_box.setTitle(t("queue"))
+        self.url_input.setPlaceholderText(t("url_placeholder"))
+        self.btn_add_queue.setText(t("add_to_queue"))
+        self.btn_remove_queue.setText(t("remove_selected"))
+
+        self.format_box.setTitle(t("format_selection"))
+        self.radio_best.setText(t("best_quality"))
+        self.radio_audio.setText(t("audio_only"))
+        self.radio_custom.setText(t("custom_format"))
+        self.lbl_video_quality.setText(t("video_quality"))
+        self.lbl_video_format.setText(t("video_format"))
+        self.lbl_audio_format.setText(t("audio_format"))
+
+        # Update the "best available" combo entry (index 0)
+        self.video_quality.setItemText(0, t("best_available"))
+
+        self.formats_table.setHorizontalHeaderLabels([
+            t("fmt_id"), t("fmt_resolution"), t("fmt_ext"),
+            t("fmt_vcodec"), t("fmt_acodec"), t("fmt_size"),
+        ])
+
+        self.download_box.setTitle(t("download_controls"))
+        self.btn_start.setText(t("start"))
+        self.btn_cancel.setText(t("cancel"))
+        if self._paused:
+            self.btn_pause.setText(t("resume"))
+        else:
+            self.btn_pause.setText(t("pause"))
+        if self.lbl_state.text() == "" or "Idle" in self.lbl_state.text() or "Boşta" in self.lbl_state.text() \
+                or "خامل" in self.lbl_state.text() or "निष्क्रिय" in self.lbl_state.text() \
+                or "空闲" in self.lbl_state.text() or "Inactivo" in self.lbl_state.text():
+            self.lbl_state.setText(t("state_idle"))
+
+        # Right panel – metadata
+        self.metadata_box.setTitle(t("video_metadata"))
+        self.btn_fetch_meta.setText(t("load_metadata"))
+        self.meta_row_title.setText(t("title"))
+        self.meta_row_duration.setText(t("duration"))
+        self.meta_row_uploader.setText(t("uploader"))
+        self.meta_row_thumb_url.setText(t("thumbnail_url"))
+        if self.thumb_preview.pixmap() is None or self.thumb_preview.pixmap().isNull():
+            self.thumb_preview.setText(t("no_thumbnail"))
+
+        # Right panel – output settings
+        self.output_box.setTitle(t("output_settings"))
+        self.out_row_dir.setText(t("download_directory"))
+        self.out_row_template.setText(t("file_naming_template"))
+        self.btn_browse_dir.setText(t("browse"))
+        self.chk_subtitles.setText(t("download_subtitles"))
+        self.chk_embed_thumb.setText(t("embed_thumbnail"))
+
+        # Tabs
+        self.tabs.setTabText(0, t("history_tab"))
+        self.tabs.setTabText(1, t("logs_tab"))
+
+        # History table headers
+        self.history_table.setHorizontalHeaderLabels([
+            t("col_date"), t("col_title"), t("col_status"),
+            t("col_path"), t("col_url"),
+        ])
+
+        # History buttons
+        self.btn_open_location.setText(t("open_file_location"))
+        self.btn_redownload.setText(t("redownload_selected"))
+        self.btn_delete_history.setText(t("delete_selected"))
+        self.btn_clear_history.setText(t("clear_all_history"))
+
+    def _apply_layout_direction(self) -> None:
+        """Switch the whole window between LTR and RTL layout."""
+        from PySide6.QtCore import Qt as _Qt
+        if self._tr.is_rtl:
+            self.setLayoutDirection(_Qt.RightToLeft)
+        else:
+            self.setLayoutDirection(_Qt.LeftToRight)
+
+    def _on_language_changed(self) -> None:
+        self._apply_layout_direction()
+        self._retranslate_ui()
+
+    def _open_settings_dialog(self) -> None:
+        dlg = SettingsDialog(self._tr, self)
+        dlg.exec()
+
+    # ------------------------------------------------------------------
     def _load_initial_values(self) -> None:
         self.edit_output_dir.setText(self._settings.get("download_dir", str(Path.home() / "Downloads")))
         self.edit_template.setText(self._settings.get("naming_template", "%(title)s.%(ext)s"))
@@ -327,9 +450,9 @@ class MainWindow(QMainWindow):
     def _update_toolbar_health(self) -> None:
         ok, details = self._client.check_available()
         if ok:
-            self.statusBar().showMessage(f"yt-dlp detected ({details})")
+            self.statusBar().showMessage(self._tr.t("yt_dlp_detected", details=details))
         else:
-            self.statusBar().showMessage("yt-dlp not found. Install yt-dlp and restart.")
+            self.statusBar().showMessage(self._tr.t("yt_dlp_not_found"))
             self._append_log(f"ERROR: Could not locate yt-dlp: {details}")
 
     def _toggle_theme(self, dark_mode: bool) -> None:
@@ -374,7 +497,7 @@ class MainWindow(QMainWindow):
     def _add_urls_to_queue(self) -> None:
         urls = [line.strip() for line in self.url_input.toPlainText().splitlines() if line.strip()]
         if not urls:
-            QMessageBox.information(self, "No URLs", "Paste at least one URL to add to queue.")
+            QMessageBox.information(self, self._tr.t("no_urls"), self._tr.t("no_urls_msg"))
             return
 
         for url in urls:
@@ -382,12 +505,12 @@ class MainWindow(QMainWindow):
             queue_id = self._queue_counter
             self._queue_map[queue_id] = {"url": url, "status": "Queued", "metadata": None}
 
-            item = QListWidgetItem(f"Queued | {url}")
+            item = QListWidgetItem(self._tr.t("queued_label", url=url))
             item.setData(Qt.UserRole, queue_id)
             self.queue_list.addItem(item)
 
         self.url_input.clear()
-        self._append_log(f"Added {len(urls)} URL(s) to queue")
+        self._append_log(self._tr.t("added_urls", count=len(urls)))
 
     def _remove_selected_queue_item(self) -> None:
         row = self.queue_list.currentRow()
@@ -410,7 +533,7 @@ class MainWindow(QMainWindow):
     def _load_metadata_for_selected(self) -> None:
         item = self.queue_list.currentItem()
         if not item:
-            QMessageBox.information(self, "No Selection", "Select a queue item first.")
+            QMessageBox.information(self, self._tr.t("no_selection"), self._tr.t("no_selection_queue"))
             return
 
         queue_id = item.data(Qt.UserRole)
@@ -419,7 +542,7 @@ class MainWindow(QMainWindow):
             return
 
         url = str(row["url"])
-        self._append_log(f"Fetching metadata: {url}")
+        self._append_log(self._tr.t("fetching_metadata", url=url))
 
         def _work() -> None:
             try:
@@ -437,7 +560,7 @@ class MainWindow(QMainWindow):
         if error:
             message = self._friendly_error(error)
             self._append_log(f"ERROR metadata: {message}")
-            QMessageBox.warning(self, "Metadata Error", message)
+            QMessageBox.warning(self, self._tr.t("metadata_error"), message)
             return
 
         meta = metadata if isinstance(metadata, dict) else {}
@@ -448,7 +571,7 @@ class MainWindow(QMainWindow):
 
         self._render_metadata(meta)
         self._populate_formats(meta)
-        self._append_log("Metadata loaded successfully")
+        self._append_log(self._tr.t("metadata_loaded"))
 
     def _render_metadata(self, metadata: dict[str, Any]) -> None:
         title = metadata.get("title") or "Unknown"
@@ -473,7 +596,7 @@ class MainWindow(QMainWindow):
                 pass
 
         self.thumb_preview.setPixmap(QPixmap())
-        self.thumb_preview.setText("Thumbnail unavailable")
+        self.thumb_preview.setText(self._tr.t("thumbnail_unavailable"))
 
     def _populate_formats(self, metadata: dict[str, Any]) -> None:
         rows = extract_formats(metadata)
@@ -488,7 +611,7 @@ class MainWindow(QMainWindow):
 
     def _choose_output_dir(self) -> None:
         current = self.edit_output_dir.text().strip() or str(Path.home() / "Downloads")
-        chosen = QFileDialog.getExistingDirectory(self, "Select Download Directory", current)
+        chosen = QFileDialog.getExistingDirectory(self, self._tr.t("select_dir"), current)
         if chosen:
             self.edit_output_dir.setText(chosen)
 
@@ -519,7 +642,7 @@ class MainWindow(QMainWindow):
 
     def _start_download(self) -> None:
         if self._download_thread is not None:
-            QMessageBox.information(self, "Download Running", "A download is already in progress.")
+            QMessageBox.information(self, self._tr.t("download_running"), self._tr.t("download_running_msg"))
             return
 
         selected = self.queue_list.currentItem()
@@ -534,14 +657,14 @@ class MainWindow(QMainWindow):
             candidate = self._first_queued_item()
 
         if candidate is None:
-            QMessageBox.information(self, "Queue Empty", "No queued items to download.")
+            QMessageBox.information(self, self._tr.t("queue_empty"), self._tr.t("queue_empty_msg"))
             return
 
         queue_id, row, item = candidate
         custom_format = self._selected_custom_format()
         mode = self._current_format_mode()
         if mode == "custom" and not custom_format:
-            QMessageBox.warning(self, "Custom Format", "Pick a format row from the table first.")
+            QMessageBox.warning(self, self._tr.t("custom_format_title"), self._tr.t("custom_format_msg"))
             return
 
         output_dir = Path(self.edit_output_dir.text().strip() or str(Path.home() / "Downloads"))
@@ -579,7 +702,7 @@ class MainWindow(QMainWindow):
 
         self._active_queue_id = queue_id
         row["status"] = "Downloading"
-        item.setText(f"Downloading | {row['url']}")
+        item.setText(self._tr.t("downloading_label", url=row["url"]))
 
         self._download_thread.start()
 
@@ -588,22 +711,22 @@ class MainWindow(QMainWindow):
             return
         if not self._paused:
             self._download_worker.pause()
-            self.btn_pause.setText("Resume")
+            self.btn_pause.setText(self._tr.t("resume"))
             self._paused = True
         else:
             self._download_worker.resume()
-            self.btn_pause.setText("Pause")
+            self.btn_pause.setText(self._tr.t("pause"))
             self._paused = False
 
     def _cancel_download(self) -> None:
         if self._download_worker:
             self._download_worker.cancel()
-            self._append_log("Cancellation requested")
+            self._append_log(self._tr.t("cancellation_requested"))
 
     def _on_download_started(self, url: str) -> None:
-        self.lbl_state.setText(f"State: Starting download for {url}")
-        self.statusBar().showMessage(f"Downloading {url}")
-        self._append_log(f"Started download: {url}")
+        self.lbl_state.setText(self._tr.t("state_starting", url=url))
+        self.statusBar().showMessage(self._tr.t("downloading", url=url))
+        self._append_log(self._tr.t("started_download", url=url))
 
     def _on_progress(self, progress: object) -> None:
         if not isinstance(progress, DownloadProgress):
@@ -623,10 +746,10 @@ class MainWindow(QMainWindow):
         self.lbl_state.setText(progress_text)
 
     def _on_status(self, line: str) -> None:
-        self.lbl_state.setText(f"State: {line[:80]}")
+        self.lbl_state.setText(self._tr.t("state_label", text=line[:80]))
 
     def _on_stderr(self, line: str) -> None:
-        self._append_log(f"yt-dlp stderr: {line}")
+        self._append_log(self._tr.t("yt_dlp_stderr", line=line))
 
     def _on_download_finished(self, ok: bool, message: str, output_path: str) -> None:
         queue_id = self._active_queue_id
@@ -642,19 +765,20 @@ class MainWindow(QMainWindow):
 
             item = self._find_item_by_queue_id(queue_id)
             if item:
-                item.setText(f"{row['status']} | {url}")
+                label_key = "done_label" if ok else "failed_label"
+                item.setText(self._tr.t(label_key, url=url))
 
-        self.lbl_state.setText("State: Idle")
-        self.btn_pause.setText("Pause")
+        self.lbl_state.setText(self._tr.t("state_idle"))
+        self.btn_pause.setText(self._tr.t("pause"))
         self._paused = False
 
         self._append_log(message)
         friendly = self._friendly_error(message)
         if ok:
-            self.statusBar().showMessage("Download completed")
+            self.statusBar().showMessage(self._tr.t("download_completed"))
         else:
             self.statusBar().showMessage(friendly)
-            self._append_log(f"Friendly error: {friendly}")
+            self._append_log(self._tr.t("friendly_error", msg=friendly))
 
         item = HistoryItem(
             created_at=dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -686,13 +810,13 @@ class MainWindow(QMainWindow):
     def _friendly_error(self, message: str) -> str:
         lowered = message.lower()
         if "unsupported url" in lowered:
-            return "The URL is not supported by yt-dlp. Check the link and try again."
+            return self._tr.t("err_unsupported_url")
         if "http error 403" in lowered or "forbidden" in lowered:
-            return "Access denied by the source site (HTTP 403). Try cookies or a different format."
+            return self._tr.t("err_forbidden")
         if "network" in lowered or "timed out" in lowered:
-            return "Network problem while contacting the source. Check your connection and retry."
+            return self._tr.t("err_network")
         if "not found" in lowered:
-            return "Requested media was not found. The video may have been removed or is private."
+            return self._tr.t("err_not_found")
         return message
 
     def _populate_history(self) -> None:
@@ -716,13 +840,13 @@ class MainWindow(QMainWindow):
             return
 
         if not item.output_path:
-            QMessageBox.information(self, "No Path", "No output path stored for this download.")
+            QMessageBox.information(self, self._tr.t("no_path"), self._tr.t("no_path_msg"))
             return
 
         path = Path(item.output_path)
         target = path.parent if path.suffix else path
         if not target.exists():
-            QMessageBox.warning(self, "Missing", "Saved file path does not exist anymore.")
+            QMessageBox.warning(self, self._tr.t("missing"), self._tr.t("missing_path_msg"))
             return
 
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(target.resolve())))
@@ -738,14 +862,14 @@ class MainWindow(QMainWindow):
     def _delete_selected_history_item(self) -> None:
         row = self.history_table.currentRow()
         if row < 0 or row >= len(self._history_items):
-            QMessageBox.information(self, "No Selection", "Select a history item to delete.")
+            QMessageBox.information(self, self._tr.t("no_selection"), self._tr.t("no_select_delete"))
             return
 
         selected = self._history_items[row]
         confirm = QMessageBox.question(
             self,
-            "Delete History Item",
-            f"Delete selected history entry?\n\nTitle: {selected.title}\nURL: {selected.url}",
+            self._tr.t("delete_history_title"),
+            self._tr.t("delete_history_msg", title=selected.title, url=selected.url),
             QMessageBox.Yes | QMessageBox.No,
             QMessageBox.No,
         )
@@ -755,17 +879,17 @@ class MainWindow(QMainWindow):
         del self._history_items[row]
         self._history_store.save(self._history_items)
         self._populate_history()
-        self._append_log("Deleted selected history item")
+        self._append_log(self._tr.t("deleted_history"))
 
     def _clear_all_history(self) -> None:
         if not self._history_items:
-            QMessageBox.information(self, "History Empty", "There are no history entries to clear.")
+            QMessageBox.information(self, self._tr.t("history_empty"), self._tr.t("history_empty_msg"))
             return
 
         confirm = QMessageBox.question(
             self,
-            "Clear All History",
-            "Delete all history entries? This cannot be undone.",
+            self._tr.t("clear_history_title"),
+            self._tr.t("clear_history_msg"),
             QMessageBox.Yes | QMessageBox.No,
             QMessageBox.No,
         )
@@ -775,7 +899,7 @@ class MainWindow(QMainWindow):
         self._history_items = []
         self._history_store.save(self._history_items)
         self._populate_history()
-        self._append_log("Cleared all history items")
+        self._append_log(self._tr.t("cleared_history"))
 
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
         if event.mimeData().hasText():
@@ -790,7 +914,7 @@ class MainWindow(QMainWindow):
                 previous = self.url_input.toPlainText().strip()
                 joined = f"{previous}\n{dropped}" if previous else dropped
                 self.url_input.setPlainText(joined)
-                self.statusBar().showMessage("URL dropped into input")
+                self.statusBar().showMessage(self._tr.t("url_dropped"))
                 event.acceptProposedAction()
                 return
         super().dropEvent(event)
@@ -806,6 +930,65 @@ class MainWindow(QMainWindow):
                 "audio_format": self.audio_format.currentText(),
                 "video_quality": str(self.video_quality.currentData() or "best"),
                 "video_format": str(self.video_format.currentData() or "auto"),
+                "language": self._tr.current_language,
             }
         )
         super().closeEvent(event)
+
+
+class SettingsDialog(QDialog):
+    """Modal dialog for changing the interface language (and any future global
+    settings). Language changes take effect immediately without restart."""
+
+    def __init__(self, translator: Translator, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._tr = translator
+        self._build_ui()
+        self._tr.language_changed.connect(self._retranslate)
+        self._retranslate()
+
+    def _build_ui(self) -> None:
+        self.setMinimumWidth(340)
+
+        form = QFormLayout()
+
+        self._lang_label = QLabel()
+        self._lang_combo = QComboBox()
+        langs = Translator.available_languages()
+        for code, name in langs.items():
+            self._lang_combo.addItem(name, code)
+
+        # Pre-select current language
+        idx = self._lang_combo.findData(self._tr.current_language)
+        if idx >= 0:
+            self._lang_combo.setCurrentIndex(idx)
+
+        form.addRow(self._lang_label, self._lang_combo)
+
+        btn_box = QDialogButtonBox()
+        self._btn_apply = btn_box.addButton("", QDialogButtonBox.ApplyRole)
+        self._btn_close = btn_box.addButton("", QDialogButtonBox.RejectRole)
+
+        self._btn_apply.clicked.connect(self._apply_language)
+        self._btn_close.clicked.connect(self.reject)
+
+        root = QVBoxLayout(self)
+        root.addLayout(form)
+        root.addWidget(btn_box)
+
+    def _apply_language(self) -> None:
+        code = self._lang_combo.currentData()
+        if code:
+            self._tr.set_language(code)
+            # Update dialog direction immediately
+            from PySide6.QtCore import Qt as _Qt
+            if self._tr.is_rtl:
+                self.setLayoutDirection(_Qt.RightToLeft)
+            else:
+                self.setLayoutDirection(_Qt.LeftToRight)
+
+    def _retranslate(self) -> None:
+        self.setWindowTitle(self._tr.t("settings_title"))
+        self._lang_label.setText(self._tr.t("lang_label"))
+        self._btn_apply.setText(self._tr.t("apply"))
+        self._btn_close.setText(self._tr.t("close"))
