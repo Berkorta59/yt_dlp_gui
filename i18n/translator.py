@@ -35,17 +35,59 @@ class Translator(QObject):
     # Language detection
     # ------------------------------------------------------------------
     @staticmethod
+    def _normalize_language_code(lang: str) -> str:
+        code = (lang or "").strip().replace("-", "_")
+        if not code:
+            return "en"
+
+        # Keep canonical casing for region suffixes, e.g. pt_BR.
+        if "_" in code:
+            base, region = code.split("_", 1)
+            code = f"{base.lower()}_{region.upper()}"
+        else:
+            code = code.lower()
+
+        compatibility_map = {
+            "zh": "zh_CN",
+            "es": "es_ES",
+            "pt": "pt_BR",
+        }
+
+        if code in TRANSLATIONS:
+            return code
+
+        mapped = compatibility_map.get(code)
+        if mapped and mapped in TRANSLATIONS:
+            return mapped
+
+        if "_" in code:
+            base = code.split("_", 1)[0]
+            mapped_base = compatibility_map.get(base, "")
+            if mapped_base and mapped_base in TRANSLATIONS:
+                return mapped_base
+            if base in TRANSLATIONS:
+                return base
+
+        return "en"
+
+    @staticmethod
     def _detect_system_language() -> str:
         """Return the best-matching supported language code for the current
         system locale, falling back to English."""
         try:
             loc, _ = locale.getlocale()
             if loc:
-                lang_code = loc.split("_")[0].lower()
-                if lang_code in TRANSLATIONS:
-                    return lang_code
+                return Translator._normalize_language_code(loc)
         except Exception:
             pass
+
+        try:
+            loc = locale.getdefaultlocale()[0]
+            if loc:
+                return Translator._normalize_language_code(loc)
+        except Exception:
+            pass
+
         return "en"
 
     # ------------------------------------------------------------------
@@ -61,11 +103,12 @@ class Translator(QObject):
 
     def set_language(self, lang: str) -> None:
         """Switch to *lang* and notify all listeners."""
-        if lang not in TRANSLATIONS:
+        normalized = self._normalize_language_code(lang)
+        if normalized not in TRANSLATIONS:
             raise ValueError(f"Unsupported language: {lang!r}")
-        if lang == self._lang:
+        if normalized == self._lang:
             return
-        self._lang = lang
+        self._lang = normalized
         self.language_changed.emit()
 
     def t(self, key: str, **kwargs: object) -> str:

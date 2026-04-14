@@ -55,15 +55,6 @@ from yt_dlp_gui.utils.formatting import human_bytes, human_duration, human_eta, 
 from yt_dlp_gui.utils.history_store import HistoryStore
 
 
-_IDLE_STATE_MARKERS: tuple[str, ...] = (
-    "Idle",
-    "Boşta",
-    "خامل",
-    "निष्क्रिय",
-    "空闲",
-    "Inactivo",
-)
-
 _DARK_STYLESHEET = """
                 QMainWindow, QWidget { background: #111827; color: #f3f4f6; }
                 QGroupBox { border: 1px solid #374151; border-radius: 10px; margin-top: 20px; padding: 10px 8px 8px 8px; font-weight: 600; }
@@ -111,8 +102,11 @@ class MainWindow(QMainWindow):
         # i18n: initialize translator with saved language (or auto-detect)
         self._tr = Translator.instance()
         saved_lang = self._settings.get("language", "")
-        if saved_lang and saved_lang in Translator.available_languages():
-            self._tr.set_language(saved_lang)
+        if saved_lang:
+            try:
+                self._tr.set_language(str(saved_lang))
+            except ValueError:
+                pass
         self._tr.language_changed.connect(self._on_language_changed)
 
         self._queue_counter = 0
@@ -425,8 +419,7 @@ class MainWindow(QMainWindow):
             self.btn_pause.setText(t("resume"))
         else:
             self.btn_pause.setText(t("pause"))
-        current_state = self.lbl_state.text()
-        if current_state == "" or any(marker in current_state for marker in _IDLE_STATE_MARKERS):
+        if self._download_thread is None and self._active_queue_id is None:
             self.lbl_state.setText(t("state_idle"))
 
         # Right panel – metadata
@@ -681,8 +674,8 @@ class MainWindow(QMainWindow):
         self._append_log(self._tr.t("metadata_loaded"))
 
     def _render_metadata(self, metadata: dict[str, Any]) -> None:
-        title = metadata.get("title") or "Unknown"
-        uploader = metadata.get("uploader") or "Unknown"
+        title = metadata.get("title") or self._tr.t("unknown")
+        uploader = metadata.get("uploader") or self._tr.t("unknown")
         duration = human_duration(metadata.get("duration"))
         thumb_url = metadata.get("thumbnail") or "-"
 
@@ -846,9 +839,13 @@ class MainWindow(QMainWindow):
 
         pct = int((downloaded / total) * 100) if total else 0
         total_text = human_bytes(total) if total else "?"
-        progress_text = (
-            f"State: {pct}% | {human_bytes(downloaded)} / {total_text} | "
-            f"{human_speed(speed)} | ETA {human_eta(eta)}"
+        progress_text = self._tr.t(
+            "state_progress",
+            pct=pct,
+            downloaded=human_bytes(downloaded),
+            total=total_text,
+            speed=human_speed(speed),
+            eta=human_eta(eta),
         )
         self.lbl_state.setText(progress_text)
 
@@ -860,14 +857,14 @@ class MainWindow(QMainWindow):
 
     def _on_download_finished(self, ok: bool, message: str, output_path: str) -> None:
         queue_id = self._active_queue_id
-        title = "Unknown"
+        title = self._tr.t("unknown")
         url = ""
 
         if queue_id and queue_id in self._queue_map:
             row = self._queue_map[queue_id]
             url = str(row.get("url", ""))
             metadata = row.get("metadata") or {}
-            title = str(metadata.get("title") or "Unknown")
+            title = str(metadata.get("title") or self._tr.t("unknown"))
             row["status"] = "Done" if ok else "Failed"
 
             item = self._find_item_by_queue_id(queue_id)
@@ -1126,7 +1123,7 @@ class SettingsDialog(QDialog):
 
         form.addRow(self._lang_label, self._lang_combo)
 
-        self._yt_group = QGroupBox("YT-DLP")
+        self._yt_group = QGroupBox()
         yt_layout = QVBoxLayout(self._yt_group)
         yt_form = QFormLayout()
 
@@ -1135,10 +1132,10 @@ class SettingsDialog(QDialog):
         self._yt_update_label = QLabel("-")
         self._yt_manager_label = QLabel("-")
 
-        self._yt_status_row = QLabel("Durum:")
-        self._yt_version_row = QLabel("Sürüm:")
-        self._yt_update_row = QLabel("Güncelleme:")
-        self._yt_manager_row = QLabel("Paket yöneticisi:")
+        self._yt_status_row = QLabel()
+        self._yt_version_row = QLabel()
+        self._yt_update_row = QLabel()
+        self._yt_manager_row = QLabel()
 
         yt_form.addRow(self._yt_status_row, self._yt_status_label)
         yt_form.addRow(self._yt_version_row, self._yt_version_label)
@@ -1146,9 +1143,9 @@ class SettingsDialog(QDialog):
         yt_form.addRow(self._yt_manager_row, self._yt_manager_label)
 
         yt_buttons = QHBoxLayout()
-        self._btn_install = QPushButton("yt-dlp Kur")
-        self._btn_update = QPushButton("Güncelle")
-        self._btn_recheck = QPushButton("Yeniden Kontrol Et")
+        self._btn_install = QPushButton()
+        self._btn_update = QPushButton()
+        self._btn_recheck = QPushButton()
         self._btn_install.clicked.connect(self._install_yt_dlp)
         self._btn_update.clicked.connect(self._update_yt_dlp)
         self._btn_recheck.clicked.connect(self._refresh_yt_status)
@@ -1192,6 +1189,14 @@ class SettingsDialog(QDialog):
         self._lang_label.setText(self._tr.t("lang_label"))
         self._btn_apply.setText(self._tr.t("apply"))
         self._btn_close.setText(self._tr.t("close"))
+        self._yt_group.setTitle(self._tr.t("yt_group_title"))
+        self._yt_status_row.setText(self._tr.t("yt_status_row"))
+        self._yt_version_row.setText(self._tr.t("yt_version_row"))
+        self._yt_update_row.setText(self._tr.t("yt_update_row"))
+        self._yt_manager_row.setText(self._tr.t("yt_manager_row"))
+        self._btn_install.setText(self._tr.t("yt_btn_install"))
+        self._btn_update.setText(self._tr.t("yt_btn_update"))
+        self._btn_recheck.setText(self._tr.t("yt_btn_recheck"))
 
     def _append_yt_log(self, text: str) -> None:
         timestamp = dt.datetime.now().strftime("%H:%M:%S")
@@ -1204,7 +1209,7 @@ class SettingsDialog(QDialog):
 
     def _refresh_yt_status(self) -> None:
         self._set_yt_action_buttons_enabled(False)
-        self._yt_status_label.setText("Kontrol ediliyor...")
+        self._yt_status_label.setText(self._tr.t("yt_checking"))
 
         def _worker() -> None:
             state = self._client.detect_system_state()
@@ -1224,11 +1229,11 @@ class SettingsDialog(QDialog):
             return
 
         manager = getattr(state, "package_manager", "pip")
-        distro = getattr(state, "distro", "unknown")
+        distro = getattr(state, "distro", self._tr.t("unknown"))
         self._yt_manager_label.setText(f"{manager} ({distro})")
 
         if state.installed:
-            self._yt_status_label.setText("yt-dlp Kurulu ✅")
+            self._yt_status_label.setText(self._tr.t("yt_installed"))
             self._yt_version_label.setText(state.version.strip() or "-")
             self._btn_install.setEnabled(False)
             self._btn_update.setEnabled(True)
@@ -1236,13 +1241,13 @@ class SettingsDialog(QDialog):
             if update_info is None:
                 self._yt_update_label.setText("-")
             elif getattr(update_info, "connection_error", False):
-                self._yt_update_label.setText("Bağlantı hatası")
+                self._yt_update_label.setText(self._tr.t("yt_connection_error"))
             elif getattr(update_info, "update_available", False):
-                self._yt_update_label.setText("Güncelleme var")
+                self._yt_update_label.setText(self._tr.t("yt_update_available"))
             else:
-                self._yt_update_label.setText("Güncel")
+                self._yt_update_label.setText(self._tr.t("yt_up_to_date"))
         else:
-            self._yt_status_label.setText("yt-dlp Kurulu Değil ❌")
+            self._yt_status_label.setText(self._tr.t("yt_not_installed"))
             self._yt_version_label.setText("-")
             self._yt_update_label.setText("-")
             self._btn_install.setEnabled(True)
@@ -1252,9 +1257,9 @@ class SettingsDialog(QDialog):
 
     def _run_yt_action(self, action: str, sudo_password: str | None = None) -> None:
         if action == "install":
-            self._append_yt_log("Kuruluyor...")
+            self._append_yt_log(self._tr.t("yt_log_installing"))
         else:
-            self._append_yt_log("Güncelleniyor...")
+            self._append_yt_log(self._tr.t("yt_log_updating"))
 
         self._set_yt_action_buttons_enabled(False)
 
@@ -1276,8 +1281,8 @@ class SettingsDialog(QDialog):
     def _prompt_sudo_password(self) -> str | None:
         password, ok = QInputDialog.getText(
             self,
-            "Yetki Gerekli",
-            "Sudo şifrenizi girin:",
+            self._tr.t("auth_required_title"),
+            self._tr.t("auth_required_msg"),
             QLineEdit.Password,
         )
         if not ok or not password:
@@ -1295,32 +1300,32 @@ class SettingsDialog(QDialog):
                 self._append_yt_log(str(line))
 
         if not hasattr(result, "success"):
-            self._append_yt_log("Başarısız")
+            self._append_yt_log(self._tr.t("yt_log_failed"))
             self._set_yt_action_buttons_enabled(True)
             return
 
         if result.success:
-            self._append_yt_log("Başarılı")
+            self._append_yt_log(self._tr.t("yt_log_success"))
             self._refresh_yt_status()
             return
 
         if getattr(result, "needs_permission", False):
-            self._append_yt_log("Yetki gerekli")
+            self._append_yt_log(self._tr.t("yt_log_permission_required"))
             password = self._prompt_sudo_password()
             if password is None:
-                self._append_yt_log("İşlem iptal edildi")
+                self._append_yt_log(self._tr.t("yt_log_cancelled"))
                 self._refresh_yt_status()
                 return
-            self._append_yt_log("Yetki doğrulanıyor...")
+            self._append_yt_log(self._tr.t("yt_log_authenticating"))
             self._run_yt_action(action, sudo_password=password)
             return
 
         if getattr(result, "connection_error", False):
-            self._append_yt_log("Bağlantı hatası")
+            self._append_yt_log(self._tr.t("yt_connection_error"))
         else:
             all_logs = "\n".join(getattr(result, "log_lines", []))
             if "No such file" in all_logs or "not found" in all_logs.lower():
-                self._append_yt_log("Komut bulunamadı, pip fallback önerilir")
-            self._append_yt_log("Başarısız")
+                self._append_yt_log(self._tr.t("yt_log_command_missing"))
+            self._append_yt_log(self._tr.t("yt_log_failed"))
 
         self._refresh_yt_status()
