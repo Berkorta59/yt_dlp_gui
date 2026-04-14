@@ -11,12 +11,17 @@ class HistoryStore:
     def __init__(self, config_dir: Path) -> None:
         self._file = config_dir / "history.json"
 
+    def _read_rows(self) -> list[dict[str, object]]:
+        rows = json.loads(self._file.read_text(encoding="utf-8"))
+        if isinstance(rows, list):
+            return [row for row in rows if isinstance(row, dict)]
+        return []
+
     def load(self) -> list[HistoryItem]:
         if not self._file.exists():
             return []
         try:
-            rows = json.loads(self._file.read_text(encoding="utf-8"))
-            return [HistoryItem(**row) for row in rows]
+            return [HistoryItem(**row) for row in self._read_rows()]
         except (OSError, ValueError, TypeError):
             return []
 

@@ -61,6 +61,14 @@ class DownloadWorker(QObject):
         self._paused = False
         self._cancelled = False
 
+    def _emit_progress(self, downloaded: int, total: int, speed: int, eta: int) -> None:
+        self.progress.emit(DownloadProgress(
+            downloaded_bytes=downloaded,
+            total_bytes=total,
+            speed_bytes_per_sec=float(speed),
+            eta_seconds=eta,
+        ))
+
     def run(self) -> None:
         self.started.emit(self.task.url)
         output_path = ""
@@ -90,23 +98,13 @@ class DownloadWorker(QObject):
                         speed = _unit_to_bytes(pct_m.group(4), pct_m.group(5))
                         eta = _eta_str_to_seconds(pct_m.group(6))
                         downloaded = int(pct / 100 * total)
-                        self.progress.emit(DownloadProgress(
-                            downloaded_bytes=downloaded,
-                            total_bytes=total,
-                            speed_bytes_per_sec=float(speed),
-                            eta_seconds=eta,
-                        ))
+                        self._emit_progress(downloaded, total, speed, eta)
                         continue
                     frag_m = _PROGRESS_FRAG_RE.search(clean_err)
                     if frag_m:
                         downloaded = _unit_to_bytes(frag_m.group(1), frag_m.group(2))
                         speed = _unit_to_bytes(frag_m.group(3), frag_m.group(4))
-                        self.progress.emit(DownloadProgress(
-                            downloaded_bytes=downloaded,
-                            total_bytes=0,
-                            speed_bytes_per_sec=float(speed),
-                            eta_seconds=0,
-                        ))
+                        self._emit_progress(downloaded, 0, speed, 0)
                         continue
                     dest_m = _DEST_LINE.search(clean_err)
                     if dest_m:

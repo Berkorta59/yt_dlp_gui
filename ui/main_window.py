@@ -1,16 +1,18 @@
 from __future__ import annotations
 
 import datetime as dt
+import shutil
 import subprocess
 import threading
 import urllib.request
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import Qt, QThread, QUrl, Signal
+from PySide6.QtCore import Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QCloseEvent, QDesktopServices, QDragEnterEvent, QDropEvent, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QButtonGroup,
     QCheckBox,
     QComboBox,
@@ -21,12 +23,14 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QListWidget,
     QListWidgetItem,
     QMainWindow,
     QMessageBox,
+    QMenu,
     QPlainTextEdit,
     QPushButton,
     QRadioButton,
@@ -37,6 +41,7 @@ from PySide6.QtWidgets import (
     QTabWidget,
     QTextEdit,
     QToolBar,
+    QSystemTrayIcon,
     QVBoxLayout,
     QWidget,
 )
@@ -48,6 +53,45 @@ from yt_dlp_gui.downloader.yt_dlp_client import YtDlpClient, extract_formats
 from yt_dlp_gui.i18n.translator import Translator
 from yt_dlp_gui.utils.formatting import human_bytes, human_duration, human_eta, human_speed
 from yt_dlp_gui.utils.history_store import HistoryStore
+
+
+_IDLE_STATE_MARKERS: tuple[str, ...] = (
+    "Idle",
+    "Boşta",
+    "خامل",
+    "निष्क्रिय",
+    "空闲",
+    "Inactivo",
+)
+
+_DARK_STYLESHEET = """
+                QMainWindow, QWidget { background: #111827; color: #f3f4f6; }
+                QGroupBox { border: 1px solid #374151; border-radius: 10px; margin-top: 20px; padding: 10px 8px 8px 8px; font-weight: 600; }
+                QGroupBox::title { subcontrol-origin: margin; subcontrol-position: top left; left: 12px; top: -2px; padding: 0 4px; background: #111827; }
+                QPushButton { background: #0f766e; color: #ecfeff; border: none; border-radius: 8px; padding: 8px 12px; }
+                QPushButton:hover { background: #115e59; }
+                QPushButton:disabled { background: #334155; color: #94a3b8; }
+                QLineEdit, QPlainTextEdit, QTextEdit, QTableWidget, QListWidget, QComboBox { background: #1f2937; border: 1px solid #374151; border-radius: 8px; padding: 6px; }
+                QProgressBar { border: 1px solid #374151; border-radius: 7px; text-align: center; background: #1f2937; }
+                QProgressBar::chunk { background: #f97316; border-radius: 7px; }
+                QHeaderView::section { background: #374151; color: #f3f4f6; padding: 5px; border: none; }
+                QTabBar::tab { background: #1f2937; padding: 8px 12px; border-top-left-radius: 8px; border-top-right-radius: 8px; }
+                QTabBar::tab:selected { background: #0f766e; }
+                """
+
+_LIGHT_STYLESHEET = """
+                QMainWindow, QWidget { background: #f8fafc; color: #0f172a; }
+                QGroupBox { border: 1px solid #cbd5e1; border-radius: 10px; margin-top: 20px; padding: 10px 8px 8px 8px; font-weight: 600; }
+                QGroupBox::title { subcontrol-origin: margin; subcontrol-position: top left; left: 12px; top: -2px; padding: 0 4px; background: #f8fafc; }
+                QPushButton { background: #0f766e; color: #f0fdfa; border: none; border-radius: 8px; padding: 8px 12px; }
+                QPushButton:hover { background: #0d9488; }
+                QLineEdit, QPlainTextEdit, QTextEdit, QTableWidget, QListWidget, QComboBox { background: #ffffff; border: 1px solid #cbd5e1; border-radius: 8px; padding: 6px; }
+                QProgressBar { border: 1px solid #cbd5e1; border-radius: 7px; text-align: center; background: #ffffff; }
+                QProgressBar::chunk { background: #f97316; border-radius: 7px; }
+                QHeaderView::section { background: #e2e8f0; color: #0f172a; padding: 5px; border: none; }
+                QTabBar::tab { background: #e2e8f0; padding: 8px 12px; border-top-left-radius: 8px; border-top-right-radius: 8px; }
+                QTabBar::tab:selected { background: #14b8a6; color: #052e2b; }
+                """
 
 
 class MainWindow(QMainWindow):
@@ -78,16 +122,22 @@ class MainWindow(QMainWindow):
         self._download_thread: QThread | None = None
         self._download_worker: DownloadWorker | None = None
         self._paused = False
+        self._tray_icon: QSystemTrayIcon | None = None
+        self._tray_menu: QMenu | None = None
+        self._closing_to_tray = False
 
         self._build_ui()
         self._load_initial_values()
         self._populate_history()
         self._update_toolbar_health()
+        self._init_system_tray_notifications()
         self._apply_layout_direction()
+        QTimer.singleShot(0, self._show_onboarding_if_needed)
 
         self.metadata_ready.connect(self._on_metadata_ready)
 
     def _build_ui(self) -> None:
+        self._build_menu()
         self._build_toolbar()
 
         main_splitter = QSplitter(Qt.Horizontal)
@@ -105,6 +155,14 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(container)
         self.setStatusBar(QStatusBar())
         self._retranslate_ui()
+
+    def _build_menu(self) -> None:
+        menubar = self.menuBar()
+        self.help_menu = menubar.addMenu("")
+
+        self.action_onboarding = QAction(self)
+        self.action_onboarding.triggered.connect(self._open_onboarding)
+        self.help_menu.addAction(self.action_onboarding)
 
     def _build_toolbar(self) -> None:
         toolbar = QToolBar("Main")
@@ -335,6 +393,8 @@ class MainWindow(QMainWindow):
 
         self.action_dark.setText(t("dark_mode"))
         self.action_settings.setText(t("settings"))
+        self.help_menu.setTitle(t("menu_help"))
+        self.action_onboarding.setText(t("onboarding_guide"))
 
         # Left panel
         self.queue_box.setTitle(t("queue"))
@@ -365,9 +425,8 @@ class MainWindow(QMainWindow):
             self.btn_pause.setText(t("resume"))
         else:
             self.btn_pause.setText(t("pause"))
-        if self.lbl_state.text() == "" or "Idle" in self.lbl_state.text() or "Boşta" in self.lbl_state.text() \
-                or "خامل" in self.lbl_state.text() or "निष्क्रिय" in self.lbl_state.text() \
-                or "空闲" in self.lbl_state.text() or "Inactivo" in self.lbl_state.text():
+        current_state = self.lbl_state.text()
+        if current_state == "" or any(marker in current_state for marker in _IDLE_STATE_MARKERS):
             self.lbl_state.setText(t("state_idle"))
 
         # Right panel – metadata
@@ -415,9 +474,90 @@ class MainWindow(QMainWindow):
     def _on_language_changed(self) -> None:
         self._apply_layout_direction()
         self._retranslate_ui()
+        if self._tray_icon:
+            self._tray_icon.setToolTip(self._tr.t("app_title"))
+
+    def _init_system_tray_notifications(self) -> None:
+        app = QApplication.instance()
+        if app is None:
+            return
+
+        app_icon = app.windowIcon()
+        if app_icon.isNull():
+            return
+
+        self._tray_icon = QSystemTrayIcon(app_icon, self)
+        self._tray_icon.setToolTip(self._tr.t("app_title"))
+        self._tray_icon.activated.connect(self._on_tray_icon_activated)
+        self._setup_tray_menu()
+        self._tray_icon.show()
+
+    def _setup_tray_menu(self) -> None:
+        if self._tray_icon is None:
+            return
+
+        self._tray_menu = QMenu(self)
+        open_action = self._tray_menu.addAction(self._tr.t("app_title"))
+        open_action.triggered.connect(self._show_from_tray)
+
+        close_action = self._tray_menu.addAction(self._tr.t("close"))
+        close_action.triggered.connect(self._quit_from_tray)
+
+        self._tray_icon.setContextMenu(self._tray_menu)
+
+    def _on_tray_icon_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
+        if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick, QSystemTrayIcon.MiddleClick):
+            self._show_from_tray()
+
+    def _show_from_tray(self) -> None:
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def _quit_from_tray(self) -> None:
+        self._closing_to_tray = True
+        if self._tray_icon:
+            self._tray_icon.hide()
+
+        app = QApplication.instance()
+        if app is not None:
+            app.quit()
+            return
+
+        self.close()
+
+    def _show_download_completed_notification(self) -> None:
+        title = self._tr.t("app_title")
+        message = self._tr.t("download_completed")
+
+        if shutil.which("notify-send"):
+            cmd = ["notify-send", "-a", "yt-dlp GUI", title, message]
+            try:
+                result = subprocess.run(cmd, check=False, capture_output=True, text=True)
+                if result.returncode == 0:
+                    return
+            except Exception:
+                pass
+
+        if self._tray_icon and QSystemTrayIcon.supportsMessages():
+            self._tray_icon.showMessage(title, message, QSystemTrayIcon.Information, 4000)
+            return
+
+        QMessageBox.information(self, title, message)
 
     def _open_settings_dialog(self) -> None:
-        dlg = SettingsDialog(self._tr, self)
+        dlg = SettingsDialog(self._tr, self._client, self)
+        dlg.exec()
+
+    def _show_onboarding_if_needed(self) -> None:
+        if bool(self._settings.get("onboarding_completed", False)):
+            return
+        self._open_onboarding()
+        self._settings["onboarding_completed"] = True
+        self._settings_store.save(self._settings)
+
+    def _open_onboarding(self) -> None:
+        dlg = OnboardingDialog(self._tr, self)
         dlg.exec()
 
     # ------------------------------------------------------------------
@@ -426,20 +566,9 @@ class MainWindow(QMainWindow):
         self.edit_template.setText(self._settings.get("naming_template", "%(title)s.%(ext)s"))
         self.chk_subtitles.setChecked(bool(self._settings.get("subtitles", False)))
         self.chk_embed_thumb.setChecked(bool(self._settings.get("embed_thumbnail", False)))
-        audio = self._settings.get("audio_format", "mp3")
-        index = self.audio_format.findText(audio)
-        if index >= 0:
-            self.audio_format.setCurrentIndex(index)
-
-        saved_video_quality = str(self._settings.get("video_quality", "best"))
-        index = self.video_quality.findData(saved_video_quality)
-        if index >= 0:
-            self.video_quality.setCurrentIndex(index)
-
-        saved_video_format = str(self._settings.get("video_format", "auto"))
-        index = self.video_format.findData(saved_video_format)
-        if index >= 0:
-            self.video_format.setCurrentIndex(index)
+        self._set_combo_index_by_text(self.audio_format, self._settings.get("audio_format", "mp3"))
+        self._set_combo_index_by_data(self.video_quality, str(self._settings.get("video_quality", "best")))
+        self._set_combo_index_by_data(self.video_format, str(self._settings.get("video_format", "auto")))
 
         dark_mode = bool(self._settings.get("dark_mode", True))
         self.action_dark.blockSignals(True)
@@ -456,39 +585,17 @@ class MainWindow(QMainWindow):
             self._append_log(f"ERROR: Could not locate yt-dlp: {details}")
 
     def _toggle_theme(self, dark_mode: bool) -> None:
-        if dark_mode:
-            self.setStyleSheet(
-                """
-                QMainWindow, QWidget { background: #111827; color: #f3f4f6; }
-                QGroupBox { border: 1px solid #374151; border-radius: 10px; margin-top: 20px; padding: 10px 8px 8px 8px; font-weight: 600; }
-                QGroupBox::title { subcontrol-origin: margin; subcontrol-position: top left; left: 12px; top: -2px; padding: 0 4px; background: #111827; }
-                QPushButton { background: #0f766e; color: #ecfeff; border: none; border-radius: 8px; padding: 8px 12px; }
-                QPushButton:hover { background: #115e59; }
-                QPushButton:disabled { background: #334155; color: #94a3b8; }
-                QLineEdit, QPlainTextEdit, QTextEdit, QTableWidget, QListWidget, QComboBox { background: #1f2937; border: 1px solid #374151; border-radius: 8px; padding: 6px; }
-                QProgressBar { border: 1px solid #374151; border-radius: 7px; text-align: center; background: #1f2937; }
-                QProgressBar::chunk { background: #f97316; border-radius: 7px; }
-                QHeaderView::section { background: #374151; color: #f3f4f6; padding: 5px; border: none; }
-                QTabBar::tab { background: #1f2937; padding: 8px 12px; border-top-left-radius: 8px; border-top-right-radius: 8px; }
-                QTabBar::tab:selected { background: #0f766e; }
-                """
-            )
-        else:
-            self.setStyleSheet(
-                """
-                QMainWindow, QWidget { background: #f8fafc; color: #0f172a; }
-                QGroupBox { border: 1px solid #cbd5e1; border-radius: 10px; margin-top: 20px; padding: 10px 8px 8px 8px; font-weight: 600; }
-                QGroupBox::title { subcontrol-origin: margin; subcontrol-position: top left; left: 12px; top: -2px; padding: 0 4px; background: #f8fafc; }
-                QPushButton { background: #0f766e; color: #f0fdfa; border: none; border-radius: 8px; padding: 8px 12px; }
-                QPushButton:hover { background: #0d9488; }
-                QLineEdit, QPlainTextEdit, QTextEdit, QTableWidget, QListWidget, QComboBox { background: #ffffff; border: 1px solid #cbd5e1; border-radius: 8px; padding: 6px; }
-                QProgressBar { border: 1px solid #cbd5e1; border-radius: 7px; text-align: center; background: #ffffff; }
-                QProgressBar::chunk { background: #f97316; border-radius: 7px; }
-                QHeaderView::section { background: #e2e8f0; color: #0f172a; padding: 5px; border: none; }
-                QTabBar::tab { background: #e2e8f0; padding: 8px 12px; border-top-left-radius: 8px; border-top-right-radius: 8px; }
-                QTabBar::tab:selected { background: #14b8a6; color: #052e2b; }
-                """
-            )
+        self.setStyleSheet(_DARK_STYLESHEET if dark_mode else _LIGHT_STYLESHEET)
+
+    def _set_combo_index_by_text(self, combo: QComboBox, text: object) -> None:
+        index = combo.findText(str(text))
+        if index >= 0:
+            combo.setCurrentIndex(index)
+
+    def _set_combo_index_by_data(self, combo: QComboBox, data: object) -> None:
+        index = combo.findData(data)
+        if index >= 0:
+            combo.setCurrentIndex(index)
 
     def _append_log(self, message: str) -> None:
         timestamp = dt.datetime.now().strftime("%H:%M:%S")
@@ -776,6 +883,7 @@ class MainWindow(QMainWindow):
         friendly = self._friendly_error(message)
         if ok:
             self.statusBar().showMessage(self._tr.t("download_completed"))
+            self._show_download_completed_notification()
         else:
             self.statusBar().showMessage(friendly)
             self._append_log(self._tr.t("friendly_error", msg=friendly))
@@ -920,6 +1028,11 @@ class MainWindow(QMainWindow):
         super().dropEvent(event)
 
     def closeEvent(self, event: QCloseEvent) -> None:
+        if self._tray_icon and self._tray_icon.isVisible() and not self._closing_to_tray:
+            self.hide()
+            event.ignore()
+            return
+
         self._settings_store.save(
             {
                 "download_dir": self.edit_output_dir.text().strip(),
@@ -931,21 +1044,69 @@ class MainWindow(QMainWindow):
                 "video_quality": str(self.video_quality.currentData() or "best"),
                 "video_format": str(self.video_format.currentData() or "auto"),
                 "language": self._tr.current_language,
+                "onboarding_completed": True,
             }
         )
         super().closeEvent(event)
 
 
-class SettingsDialog(QDialog):
-    """Modal dialog for changing the interface language (and any future global
-    settings). Language changes take effect immediately without restart."""
-
+class OnboardingDialog(QDialog):
     def __init__(self, translator: Translator, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._tr = translator
         self._build_ui()
         self._tr.language_changed.connect(self._retranslate)
         self._retranslate()
+
+    def _build_ui(self) -> None:
+        self.setModal(True)
+        self.setMinimumWidth(540)
+
+        root = QVBoxLayout(self)
+
+        self._intro_label = QLabel()
+        self._intro_label.setWordWrap(True)
+        root.addWidget(self._intro_label)
+
+        self._step_labels: list[QLabel] = []
+        for _ in range(4):
+            label = QLabel()
+            label.setWordWrap(True)
+            root.addWidget(label)
+            self._step_labels.append(label)
+
+        btn_box = QDialogButtonBox(QDialogButtonBox.Ok)
+        self._btn_ok = btn_box.button(QDialogButtonBox.Ok)
+        btn_box.accepted.connect(self.accept)
+        root.addWidget(btn_box)
+
+    def _retranslate(self) -> None:
+        self.setWindowTitle(self._tr.t("onboarding_title"))
+        self._intro_label.setText(self._tr.t("onboarding_intro"))
+        self._step_labels[0].setText(self._tr.t("onboarding_step_1"))
+        self._step_labels[1].setText(self._tr.t("onboarding_step_2"))
+        self._step_labels[2].setText(self._tr.t("onboarding_step_3"))
+        self._step_labels[3].setText(self._tr.t("onboarding_step_4"))
+        self._btn_ok.setText(self._tr.t("close"))
+
+
+class SettingsDialog(QDialog):
+    """Modal dialog for changing the interface language (and any future global
+    settings). Language changes take effect immediately without restart."""
+
+    yt_status_ready = Signal(object)
+    yt_action_finished = Signal(object)
+
+    def __init__(self, translator: Translator, client: YtDlpClient, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._tr = translator
+        self._client = client
+        self._build_ui()
+        self._tr.language_changed.connect(self._retranslate)
+        self.yt_status_ready.connect(self._on_yt_status_ready)
+        self.yt_action_finished.connect(self._on_yt_action_finished)
+        self._retranslate()
+        self._refresh_yt_status()
 
     def _build_ui(self) -> None:
         self.setMinimumWidth(340)
@@ -965,6 +1126,44 @@ class SettingsDialog(QDialog):
 
         form.addRow(self._lang_label, self._lang_combo)
 
+        self._yt_group = QGroupBox("YT-DLP")
+        yt_layout = QVBoxLayout(self._yt_group)
+        yt_form = QFormLayout()
+
+        self._yt_status_label = QLabel("-")
+        self._yt_version_label = QLabel("-")
+        self._yt_update_label = QLabel("-")
+        self._yt_manager_label = QLabel("-")
+
+        self._yt_status_row = QLabel("Durum:")
+        self._yt_version_row = QLabel("Sürüm:")
+        self._yt_update_row = QLabel("Güncelleme:")
+        self._yt_manager_row = QLabel("Paket yöneticisi:")
+
+        yt_form.addRow(self._yt_status_row, self._yt_status_label)
+        yt_form.addRow(self._yt_version_row, self._yt_version_label)
+        yt_form.addRow(self._yt_update_row, self._yt_update_label)
+        yt_form.addRow(self._yt_manager_row, self._yt_manager_label)
+
+        yt_buttons = QHBoxLayout()
+        self._btn_install = QPushButton("yt-dlp Kur")
+        self._btn_update = QPushButton("Güncelle")
+        self._btn_recheck = QPushButton("Yeniden Kontrol Et")
+        self._btn_install.clicked.connect(self._install_yt_dlp)
+        self._btn_update.clicked.connect(self._update_yt_dlp)
+        self._btn_recheck.clicked.connect(self._refresh_yt_status)
+        yt_buttons.addWidget(self._btn_install)
+        yt_buttons.addWidget(self._btn_update)
+        yt_buttons.addWidget(self._btn_recheck)
+
+        self._yt_log = QTextEdit()
+        self._yt_log.setReadOnly(True)
+        self._yt_log.setMinimumHeight(120)
+
+        yt_layout.addLayout(yt_form)
+        yt_layout.addLayout(yt_buttons)
+        yt_layout.addWidget(self._yt_log)
+
         btn_box = QDialogButtonBox()
         self._btn_apply = btn_box.addButton("", QDialogButtonBox.ApplyRole)
         self._btn_close = btn_box.addButton("", QDialogButtonBox.RejectRole)
@@ -974,6 +1173,7 @@ class SettingsDialog(QDialog):
 
         root = QVBoxLayout(self)
         root.addLayout(form)
+        root.addWidget(self._yt_group)
         root.addWidget(btn_box)
 
     def _apply_language(self) -> None:
@@ -992,3 +1192,135 @@ class SettingsDialog(QDialog):
         self._lang_label.setText(self._tr.t("lang_label"))
         self._btn_apply.setText(self._tr.t("apply"))
         self._btn_close.setText(self._tr.t("close"))
+
+    def _append_yt_log(self, text: str) -> None:
+        timestamp = dt.datetime.now().strftime("%H:%M:%S")
+        self._yt_log.append(f"[{timestamp}] {text}")
+
+    def _set_yt_action_buttons_enabled(self, enabled: bool) -> None:
+        self._btn_install.setEnabled(enabled)
+        self._btn_update.setEnabled(enabled)
+        self._btn_recheck.setEnabled(enabled)
+
+    def _refresh_yt_status(self) -> None:
+        self._set_yt_action_buttons_enabled(False)
+        self._yt_status_label.setText("Kontrol ediliyor...")
+
+        def _worker() -> None:
+            state = self._client.detect_system_state()
+            update_info = self._client.check_updates() if state.installed else None
+            self.yt_status_ready.emit((state, update_info))
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _on_yt_status_ready(self, payload: object) -> None:
+        if not isinstance(payload, tuple) or len(payload) != 2:
+            self._set_yt_action_buttons_enabled(True)
+            return
+
+        state, update_info = payload
+        if not hasattr(state, "installed"):
+            self._set_yt_action_buttons_enabled(True)
+            return
+
+        manager = getattr(state, "package_manager", "pip")
+        distro = getattr(state, "distro", "unknown")
+        self._yt_manager_label.setText(f"{manager} ({distro})")
+
+        if state.installed:
+            self._yt_status_label.setText("yt-dlp Kurulu ✅")
+            self._yt_version_label.setText(state.version.strip() or "-")
+            self._btn_install.setEnabled(False)
+            self._btn_update.setEnabled(True)
+
+            if update_info is None:
+                self._yt_update_label.setText("-")
+            elif getattr(update_info, "connection_error", False):
+                self._yt_update_label.setText("Bağlantı hatası")
+            elif getattr(update_info, "update_available", False):
+                self._yt_update_label.setText("Güncelleme var")
+            else:
+                self._yt_update_label.setText("Güncel")
+        else:
+            self._yt_status_label.setText("yt-dlp Kurulu Değil ❌")
+            self._yt_version_label.setText("-")
+            self._yt_update_label.setText("-")
+            self._btn_install.setEnabled(True)
+            self._btn_update.setEnabled(False)
+
+        self._btn_recheck.setEnabled(True)
+
+    def _run_yt_action(self, action: str, sudo_password: str | None = None) -> None:
+        if action == "install":
+            self._append_yt_log("Kuruluyor...")
+        else:
+            self._append_yt_log("Güncelleniyor...")
+
+        self._set_yt_action_buttons_enabled(False)
+
+        def _worker() -> None:
+            if action == "install":
+                result = self._client.install(sudo_password=sudo_password)
+            else:
+                result = self._client.update(sudo_password=sudo_password)
+            self.yt_action_finished.emit((action, result))
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _install_yt_dlp(self) -> None:
+        self._run_yt_action("install")
+
+    def _update_yt_dlp(self) -> None:
+        self._run_yt_action("update")
+
+    def _prompt_sudo_password(self) -> str | None:
+        password, ok = QInputDialog.getText(
+            self,
+            "Yetki Gerekli",
+            "Sudo şifrenizi girin:",
+            QLineEdit.Password,
+        )
+        if not ok or not password:
+            return None
+        return password
+
+    def _on_yt_action_finished(self, payload: object) -> None:
+        if not isinstance(payload, tuple) or len(payload) != 2:
+            self._set_yt_action_buttons_enabled(True)
+            return
+
+        action, result = payload
+        if hasattr(result, "log_lines"):
+            for line in result.log_lines:
+                self._append_yt_log(str(line))
+
+        if not hasattr(result, "success"):
+            self._append_yt_log("Başarısız")
+            self._set_yt_action_buttons_enabled(True)
+            return
+
+        if result.success:
+            self._append_yt_log("Başarılı")
+            self._refresh_yt_status()
+            return
+
+        if getattr(result, "needs_permission", False):
+            self._append_yt_log("Yetki gerekli")
+            password = self._prompt_sudo_password()
+            if password is None:
+                self._append_yt_log("İşlem iptal edildi")
+                self._refresh_yt_status()
+                return
+            self._append_yt_log("Yetki doğrulanıyor...")
+            self._run_yt_action(action, sudo_password=password)
+            return
+
+        if getattr(result, "connection_error", False):
+            self._append_yt_log("Bağlantı hatası")
+        else:
+            all_logs = "\n".join(getattr(result, "log_lines", []))
+            if "No such file" in all_logs or "not found" in all_logs.lower():
+                self._append_yt_log("Komut bulunamadı, pip fallback önerilir")
+            self._append_yt_log("Başarısız")
+
+        self._refresh_yt_status()

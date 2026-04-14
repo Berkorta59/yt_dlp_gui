@@ -19,7 +19,13 @@ class AppSettings:
             "audio_format": "mp3",
             "video_quality": "best",
             "language": "",
+            "onboarding_completed": False,
         }
+
+    def _with_defaults(self, values: dict[str, Any] | None = None) -> dict[str, Any]:
+        if not values:
+            return dict(self._defaults)
+        return {**self._defaults, **values}
 
     @property
     def config_dir(self) -> Path:
@@ -27,12 +33,12 @@ class AppSettings:
 
     def load(self) -> dict[str, Any]:
         if not self._file.exists():
-            return dict(self._defaults)
+            return self._with_defaults()
         try:
             data = json.loads(self._file.read_text(encoding="utf-8"))
-            return {**self._defaults, **data}
+            return self._with_defaults(data)
         except (OSError, ValueError, TypeError):
-            return dict(self._defaults)
+            return self._with_defaults()
 
     def save(self, values: dict[str, Any]) -> None:
-        self._file.write_text(json.dumps({**self._defaults, **values}, indent=2), encoding="utf-8")
+        self._file.write_text(json.dumps(self._with_defaults(values), indent=2), encoding="utf-8")

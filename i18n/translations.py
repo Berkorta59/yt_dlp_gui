@@ -11,6 +11,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         # Toolbar / menu
         "settings": "Settings",
         "language": "Language",
+        "menu_help": "Help",
+        "onboarding_guide": "First Use Guide",
 
         # Queue group
         "queue": "Queue",
@@ -97,6 +99,12 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "no_select_delete": "Select a history item to delete.",
         "metadata_error": "Metadata Error",
         "select_dir": "Select Download Directory",
+        "onboarding_title": "Welcome to yt-dlp GUI",
+        "onboarding_intro": "Follow these quick steps to complete your first download:",
+        "onboarding_step_1": "1. Paste one or more video links into the queue area.",
+        "onboarding_step_2": "2. Click 'Add to Queue', then choose format and quality options.",
+        "onboarding_step_3": "3. Pick your output folder and naming template on the right panel.",
+        "onboarding_step_4": "4. Press 'Start' and track progress from state and logs.",
 
         # Status bar / log
         "yt_dlp_detected": "yt-dlp detected ({details})",
@@ -584,6 +592,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "dark_mode": "Karanlık Mod",
         "settings": "Ayarlar",
         "language": "Dil",
+        "menu_help": "Yardım",
+        "onboarding_guide": "İlk Kullanım Rehberi",
         "queue": "Kuyruk",
         "url_placeholder": "Bir veya daha fazla video URL'si yapıştırın (her satıra bir tane)",
         "add_to_queue": "Kuyruğa Ekle",
@@ -652,6 +662,12 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "no_select_delete": "Silmek için bir geçmiş öğesi seçin.",
         "metadata_error": "Meta Veri Hatası",
         "select_dir": "İndirme Dizini Seç",
+        "onboarding_title": "yt-dlp Arayüzüne Hoş Geldiniz",
+        "onboarding_intro": "İlk indirmenizi tamamlamak için bu kısa adımları izleyin:",
+        "onboarding_step_1": "1. Kuyruk alanına bir veya daha fazla video bağlantısı yapıştırın.",
+        "onboarding_step_2": "2. 'Kuyruğa Ekle'ye tıklayın, ardından format ve kalite seçeneklerini belirleyin.",
+        "onboarding_step_3": "3. Sağ panelden çıktı klasörü ve dosya adlandırma şablonunu seçin.",
+        "onboarding_step_4": "4. 'Başlat'a basın ve durumu günlüklerden takip edin.",
         "yt_dlp_detected": "yt-dlp bulundu ({details})",
         "yt_dlp_not_found": "yt-dlp bulunamadı. yt-dlp'yi kurun ve yeniden başlatın.",
         "fetching_metadata": "Meta veri alınıyor: {url}",
